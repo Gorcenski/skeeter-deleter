@@ -117,8 +117,12 @@ class PostQualifier(models.AppBskyFeedDefs.PostView):
             logging.error(f"An error occurred while unliking: type {e.__class__.__name__} : {e}")
             logging.info(f"error code {e.response.status_code}")
             if e.response.status_code == 429:
-                sleep_until = int(e.response.headers.get('ratelimit-reset'))
-                sleep_len = sleep_until - int(time.time())
+                reset_header = e.response.headers.get("ratelimit-reset")
+                if reset_header and reset_header.isdigit():
+                    sleep_len = max(1, int(reset_header) - int(time.time()))
+                else:
+                    sleep_len = 60  # Fallback wait time in seconds if header is missing
+                sleep_until = int(time.time()) + sleep_len
                 logging.info(f"rate limited... sleeping {sleep_len} seconds until {time.ctime(sleep_until)}")
                 print(f"rate limited... sleeping {sleep_len} seconds until {time.ctime(sleep_until)}")
                 time.sleep(sleep_len)
@@ -142,8 +146,12 @@ class PostQualifier(models.AppBskyFeedDefs.PostView):
                 logging.error(f"An error occurred during unreposting: type {e.__class__.__name__} : {e}")
                 logging.info(f"error code {e.response.status_code}")
                 if e.response.status_code == 429:
-                    sleep_until = int(e.response.headers.get('ratelimit-reset'))
-                    sleep_len = sleep_until - int(time.time())
+                    reset_header = e.response.headers.get("ratelimit-reset")
+                    if reset_header and reset_header.isdigit():
+                        sleep_len = max(1, int(reset_header) - int(time.time()))
+                    else:
+                        sleep_len = 60  # Fallback wait time in seconds if header is missing
+                    sleep_until = int(time.time()) + sleep_len
                     logging.info(f"rate limited... sleeping {sleep_len} seconds until {time.ctime(sleep_until)}")
                     print(f"rate limited... sleeping {sleep_len} seconds until {time.ctime(sleep_until)}")
                     time.sleep(sleep_len)
@@ -162,8 +170,12 @@ class PostQualifier(models.AppBskyFeedDefs.PostView):
                 logging.error(f"An error occurred during deletion: type {e.__class__.__name__} : {e}")
                 logging.info(f"error code {e.response.status_code}")
                 if e.response.status_code == 429:
-                    sleep_until = int(e.response.headers.get('ratelimit-reset'))
-                    sleep_len = sleep_until - int(time.time())
+                    reset_header = e.response.headers.get("ratelimit-reset")
+                    if reset_header and reset_header.isdigit():
+                        sleep_len = max(1, int(reset_header) - int(time.time()))
+                    else:
+                        sleep_len = 60  # Fallback wait time in seconds if header is missing
+                    sleep_until = int(time.time()) + sleep_len
                     logging.info(f"rate limited... sleeping {sleep_len} seconds until {time.ctime(sleep_until)}")
                     print(f"rate limited... sleeping {sleep_len} seconds until {time.ctime(sleep_until)}")
                     time.sleep(sleep_len)
@@ -307,6 +319,7 @@ class SkeeterDeleter:
                        self_likes,
                        **kwargs) -> list[PostQualifier]:
         archive = CAR.from_bytes(repo)
+        analyzed_reposts = 0
         
         # modification - this filters out self reposts... i also changed the type handling here.
         # originally x in the lambda was just being turned into a generic string for searching 
@@ -324,6 +337,8 @@ class SkeeterDeleter:
             try:
                 posts_to_remove = self.client.get_posts(uris=[x['subject']['uri']
                                                             for x in batch])
+                analyzed_reposts += len(posts_to_remove.posts)
+
                 to_unrepost.extend(
                     list(filter(
                         partial(PostQualifier.to_delete,
@@ -341,6 +356,7 @@ class SkeeterDeleter:
                 logging.error(f"An HTTP error occured while fetching reposts: {e}")
             except Exception as e:
                 logging.error(f"An error occured while fetching reposts: {e}")
+        print(f"Analyzed {analyzed_reposts} reposts, deleting {len(to_unrepost)}")
         return to_unrepost
 
     def gather_posts_to_delete(self,
@@ -352,6 +368,7 @@ class SkeeterDeleter:
                                self_likes,
                                **kwargs) -> list[PostQualifier]:
         cursor = None
+        analyzed_count = 0
         to_delete = []
         while True:
             try:
@@ -359,6 +376,8 @@ class SkeeterDeleter:
                                                     cursor=cursor,
                                                     filter="from:me",
                                                     limit=100)
+                analyzed_count += len(posts.feed)
+
                 delete_test = partial(PostQualifier.to_delete,
                                     viral_threshold,
                                     stale_threshold,
@@ -374,7 +393,7 @@ class SkeeterDeleter:
                 )))
 
                 cursor = posts.cursor
-                if self.verbosity > 0:
+                if self.verbosity > 1:
                     print(f"Cursor at: {cursor}")
             except httpx.HTTPStatusError as e:
                 logging.error(f"An HTTP error occured while fetching posts: {e}")
@@ -382,6 +401,8 @@ class SkeeterDeleter:
                 logging.error(f"An error occured while fetching posts: {e}")
             if cursor == None:
                 break
+        logging.info(f"Analyzed {analyzed_count} posts; selected {len(to_delete)} for deletion.")
+        print(f"Analyzed {analyzed_count} posts; selected {len(to_delete)} for deletion.")
         return to_delete
 
     def batch_unlike_posts(self) -> None:
